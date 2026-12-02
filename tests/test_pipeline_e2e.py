@@ -55,22 +55,20 @@ def test_pipeline_end_to_end():
         cameras_file.write_text(json.dumps(cam_dict), encoding="utf-8")
 
         # 3. Run entire pipeline
-        target_faces = 400
-        metrics = run_importance_pipeline(
+        result = run_importance_pipeline(
             mesh_path=mesh_path,
             images_dir=images_dir,
             cameras_file=cameras_file,
             masks_dir=masks_dir,
             output_dir=output_dir,
-            target_faces=target_faces,
         )
 
         # 4. Verify outputs
-        assert (output_dir / "guidance_colored_mesh.ply").exists()
-        assert (output_dir / "low_poly_mesh.ply").exists()
-        assert (output_dir / "metrics_report.json").exists()
+        assert (output_dir / "visualizations" / "guidance_colored_mesh.ply").exists()
+        assert (output_dir / "guidance" / "guidance_report.json").exists()
+        assert (output_dir / "guidance" / "edge_guidance.npz").exists()
+        assert not (output_dir / "low_poly_mesh.ply").exists()
         assert (output_dir / "debug_overlays" / "test_view_01_overlay.jpg").exists()
 
-        assert metrics["final_faces"] <= target_faces + 10
-        assert metrics["chamfer_distance"] < 0.10
-        assert metrics["silhouette_iou"] > 0.80
+        assert result["report"]["run"]["execution_mode"] == "multiview"
+        assert result["report"]["run"]["successfully_processed_views"] == 1

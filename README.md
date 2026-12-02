@@ -1,50 +1,64 @@
-# Low-Poly Image Reconstruction
+# Multiview Mesh Guidance
 
-Run the entire pipeline with one command:
+This project produces **multiview-informed geometric and structural guidance**
+for an already reconstructed triangular mesh. It is not a low-poly mesh
+generator: simplification, remeshing, and retopology are independent downstream
+consumers of the exported guidance.
 
-```powershell
-.\.venv\Scripts\python.exe run_pipeline.py
-```
+## What it does
 
-`run_pipeline.py` is the single entry point. It chooses the best available
-reconstruction path automatically.
+Given a mesh and, optionally, calibrated source images, the pipeline:
 
-## Project structure
+1. validates and repairs the mesh;
+2. extracts geometric cues such as curvature, dihedral sharpness, feature
+   curves, and 3D confidence;
+3. extracts visual cues from each source image and lifts them onto visible mesh
+   vertices;
+4. fuses 2D and 3D evidence with confidence gating;
+5. exports vertex, edge, sizing, and topology guidance for downstream tools.
 
-- `run_pipeline.py` runs the complete workflow.
-- `subject_detection.py` finds the subject automatically and saves masks for
-  ordinary photo folders.
-- `photogrammetry.py` matches subject features, estimates camera movement, and
-  triangulates a sparse cloud for ordinary photos.
-- `point_cloud.py` builds and writes point clouds. When CO3D data is present,
-  it uses the dataset's supplied masks, camera annotations, and depth maps.
-- `config.py` contains shared folders and adjustable settings.
+The full data contract and file formats are documented in
+[docs/guidance-pipeline.md](docs/guidance-pipeline.md).
 
-## Current CO3D data
-
-The files in `data/images/` contain a complete CO3D sequence. The runner
-detects it from `frame_annotations.jgz` and uses `images/`, `masks/`,
-`depths/`, and `depth_masks/`. This path does not use YOLO or estimated camera
-poses. It back-projects valid foreground depth pixels with the supplied camera
-geometry and produces a dense PLY point cloud.
-
-CO3D mode currently writes one point cloud per image without combining views.
-Each PLY contains the visible subject surface from one camera and is saved in
-`outputs/per_image/`.
-
-The result is written to `outputs/subject_point_cloud.ply` and can be opened in
-Blender, MeshLab, or CloudCompare.
-
-## Ordinary photo folders
-
-If the CO3D metadata folders are absent, place at least two overlapping photos
-in `data/images/`. The runner then performs automatic instance segmentation,
-classical feature matching, relative-pose estimation, and sparse triangulation.
-This fallback needs a recognisable, textured, stationary subject and benefits
-from camera calibration in `data/camera_matrix.npy`.
-
-Install dependencies when setting up a new environment:
+## Install
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
+
+## Run guidance generation
+
+3D-only mode is useful when no calibrated images are available:
+
+```powershell
+.\.venv\Scripts\python.exe -m importance.pipeline `
+  --mesh outputs\co3d_chair_mesh.ply `
+  --output outputs\co3d_chair_guidance_results
+```
+
+For multiview mode, supply a source-image directory and camera JSON. Masks are
+optional.
+
+```powershell
+.\.venv\Scripts\python.exe -m importance.pipeline `
+  --mesh path\to\mesh.ply `
+  --images path\to\images `
+  --cameras path\to\cameras.json `
+  --masks path\to\masks `
+  --output outputs\guidance_run
+```
+
+## Output
+
+Each run writes a `guidance/` directory containing lossless NumPy arrays and a
+JSON report, a colored-mesh visualization, and optional projection overlays.
+No mesh is simplified, remeshed, or retopologized by this command.
+
+## Development
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+The `reference/` directory holds a separate QEM reference implementation for
+downstream integration and is not called by the guidance pipeline.
