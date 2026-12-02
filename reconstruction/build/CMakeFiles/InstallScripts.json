@@ -1,0 +1,7 @@
+{
+	"InstallScripts" : 
+	[
+		"/home/zom/Projects/low_poly/build/cmake_install.cmake"
+	],
+	"Parallel" : false
+}
