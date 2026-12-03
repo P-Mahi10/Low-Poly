@@ -1,64 +1,50 @@
-# Multiview Mesh Guidance
+# Multiview Reconstruction and Mesh Guidance
 
-This project produces **multiview-informed geometric and structural guidance**
-for an already reconstructed triangular mesh. It is not a low-poly mesh
-generator: simplification, remeshing, and retopology are independent downstream
-consumers of the exported guidance.
+This repository has two deliberately separate stages:
 
-## What it does
+1. **Reconstruction:** COLMAP turns an ordinary folder of overlapping object
+   photographs into sparse and dense RGB point clouds.
+2. **Guidance:** the `importance/` package consumes a reconstructed mesh and
+   optional calibrated views to export geometric and structural guidance.
 
-Given a mesh and, optionally, calibrated source images, the pipeline:
+Reconstruction does not generate a mesh, simplify a mesh, or run QEM.
 
-1. validates and repairs the mesh;
-2. extracts geometric cues such as curvature, dihedral sharpness, feature
-   curves, and 3D confidence;
-3. extracts visual cues from each source image and lifts them onto visible mesh
-   vertices;
-4. fuses 2D and 3D evidence with confidence gating;
-5. exports vertex, edge, sizing, and topology guidance for downstream tools.
+## COLMAP reconstruction
 
-The full data contract and file formats are documented in
+Install [COLMAP](https://colmap.github.io/) separately and make `colmap` (or
+`colmap.exe` on Windows) available on `PATH`. Alternatively, set the
+`COLMAP_EXECUTABLE` environment variable or pass `--colmap`.
+
+Place JPG, JPEG, PNG, or TIFF photographs directly in `data/input_images/`.
+They may come from a phone, camera, or existing folder; filenames do not need
+to be sequential. Use photographs of the same object with substantial overlap.
+
+```powershell
+python run_pipeline.py
+```
+
+Or specify folders explicitly:
+
+```powershell
+python run_pipeline.py `
+  --input data\my_object `
+  --output outputs\reconstruction `
+  --matcher exhaustive
+```
+
+Use `--matcher sequential` only for a genuinely ordered capture sequence, and
+`--sparse-only` to skip dense MVS. The detailed workflow, outputs, camera
+convention, and viewer instructions are in
+[docs/colmap-reconstruction.md](docs/colmap-reconstruction.md).
+
+## Guidance stage
+
+The guidance package works on an existing triangular mesh. Its fused vertex,
+edge, sizing, and topology outputs are documented in
 [docs/guidance-pipeline.md](docs/guidance-pipeline.md).
-
-## Install
-
-```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-```
-
-## Run guidance generation
-
-3D-only mode is useful when no calibrated images are available:
-
-```powershell
-.\.venv\Scripts\python.exe -m importance.pipeline `
-  --mesh outputs\co3d_chair_mesh.ply `
-  --output outputs\co3d_chair_guidance_results
-```
-
-For multiview mode, supply a source-image directory and camera JSON. Masks are
-optional.
-
-```powershell
-.\.venv\Scripts\python.exe -m importance.pipeline `
-  --mesh path\to\mesh.ply `
-  --images path\to\images `
-  --cameras path\to\cameras.json `
-  --masks path\to\masks `
-  --output outputs\guidance_run
-```
-
-## Output
-
-Each run writes a `guidance/` directory containing lossless NumPy arrays and a
-JSON report, a colored-mesh visualization, and optional projection overlays.
-No mesh is simplified, remeshed, or retopologized by this command.
 
 ## Development
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q
 ```
-
-The `reference/` directory holds a separate QEM reference implementation for
-downstream integration and is not called by the guidance pipeline.

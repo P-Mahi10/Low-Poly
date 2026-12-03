@@ -4,3 +4,5 @@ __pycache__/
 .pytest_cache/
 /outputs
 /scripts
+/data/input_images/*
+!/data/input_images/.gitkeep
