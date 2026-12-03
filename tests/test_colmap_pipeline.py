@@ -14,6 +14,8 @@ from reconstruction.colmap_pipeline import (
     _select_sparse_model,
     build_feature_command,
     build_matcher_command,
+    build_patch_match_command,
+    build_stereo_fusion_command,
     discover_images,
     export_cameras,
     ply_vertex_count,
@@ -60,6 +62,8 @@ def test_command_construction():
     assert command[-2:] == ["--image_list_path", str(image_list)]
     assert build_matcher_command("colmap", database, "exhaustive")[1] == "exhaustive_matcher"
     assert build_matcher_command("colmap", database, "sequential")[1] == "sequential_matcher"
+    assert "--PatchMatchStereo.geom_consistency" in build_patch_match_command("colmap", Path("dense"), 1600, 0, True)
+    assert "geometric" in build_stereo_fusion_command("colmap", Path("dense"), Path("dense/fused.ply"), 1600, True)
 
 
 def test_subprocess_failure_is_actionable():
@@ -225,3 +229,31 @@ def test_windows_batch_colmap_is_invoked_through_cmd(tmp_path):
     invocation = _colmap_invocation([str(batch), "mapper", "--database_path", "db.sqlite"])
     assert invocation[1:4] == ["/d", "/s", "/c"]
     assert "COLMAP.bat" in invocation[-1]
+
+
+def test_dense_stages_run_in_order_and_report_outputs(tmp_path):
+    input_dir, output_dir = tmp_path / "photos", tmp_path / "output"
+    input_dir.mkdir(); _image(input_dir / "a.jpg"); _image(input_dir / "b.jpg")
+    executable = tmp_path / "colmap.exe"; executable.write_text("placeholder", encoding="utf-8")
+    base_runner, calls = _reconstruction_runner(output_dir)
+
+    def dense_runner(command, **kwargs):
+        stage = command[1]
+        if stage == "image_undistorter":
+            (output_dir / "dense" / "images").mkdir(parents=True)
+            _image(output_dir / "dense" / "images" / "a.jpg")
+        elif stage == "patch_match_stereo":
+            for name in ("depth_maps", "normal_maps"):
+                directory = output_dir / "dense" / "stereo" / name
+                directory.mkdir(parents=True); (directory / "a.jpg.bin").write_bytes(b"map")
+        elif stage == "stereo_fusion":
+            _write_valid_ply(Path(command[command.index("--output_path") + 1]))
+        return base_runner(command, **kwargs)
+
+    result = run_reconstruction(input_dir, output_dir, str(executable), run_dense=True,
+                                export_metadata=False, runner=dense_runner)
+
+    assert result.report["dense_succeeded"] is True
+    assert result.report["dense_points"] == 2
+    stages = [command[1] for command in calls]
+    assert stages[-3:] == ["image_undistorter", "patch_match_stereo", "stereo_fusion"]

@@ -37,6 +37,18 @@ Sparse only:
 python run_pipeline.py --input data\my_object --sparse-only
 ```
 
+Sparse plus dense PatchMatch reconstruction:
+
+```powershell
+python run_pipeline.py --input data\my_object --output outputs\reconstruction `
+  --colmap "D:\colmap-x64-windows-cuda\COLMAP.bat" --dense
+```
+
+Dense defaults target a 4 GB GTX 1650 Ti: GPU index `0`, maximum image size
+`1600`, and geometric consistency enabled. Override them with
+`--dense-use-gpu`, `--dense-max-image-size`, or
+`--no-dense-geom-consistency` when needed.
+
 Ordered capture sequence with a shared camera model:
 
 ```powershell
@@ -81,6 +93,8 @@ outputs/reconstruction/
 ├── database.db
 ├── sparse/                    # Native COLMAP sparse models
 ├── dense/                     # Native undistorted/MVS workspace
+│   ├── images/
+│   └── stereo/{depth_maps,normal_maps}/
 ├── sparse_point_cloud.ply
 ├── dense_point_cloud.ply       # only when MVS succeeds
 ├── cameras.json                # optional metadata export

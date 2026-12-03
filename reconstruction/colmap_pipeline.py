@@ -19,7 +19,8 @@ import cv2
 import numpy as np
 
 from config import (COLMAP_EXECUTABLE, INPUT_IMAGE_DIR, RECONSTRUCTION_OUTPUT_DIR,
-                    SUPPORTED_IMAGE_EXTENSIONS)
+                    SUPPORTED_IMAGE_EXTENSIONS, DENSE_MAX_IMAGE_SIZE, DENSE_GPU_INDEX,
+                    DENSE_GEOM_CONSISTENCY)
 
 
 class ReconstructionError(RuntimeError):
@@ -130,6 +131,28 @@ def build_matcher_command(colmap: str, database_path: Path, matcher: str) -> Lis
     if matcher not in {"exhaustive", "sequential"}:
         raise ValueError("matcher must be 'exhaustive' or 'sequential'.")
     return [colmap, f"{matcher}_matcher", "--database_path", str(database_path)]
+
+
+def build_patch_match_command(colmap: str, workspace: Path, max_image_size: int,
+                              gpu_index: int, geom_consistency: bool) -> List[str]:
+    return [colmap, "patch_match_stereo", "--workspace_path", str(workspace),
+            "--workspace_format", "COLMAP", "--PatchMatchStereo.max_image_size", str(max_image_size),
+            "--PatchMatchStereo.gpu_index", str(gpu_index), "--PatchMatchStereo.geom_consistency",
+            "1" if geom_consistency else "0"]
+
+
+def build_stereo_fusion_command(colmap: str, workspace: Path, output_path: Path,
+                                max_image_size: int, geom_consistency: bool) -> List[str]:
+    return [colmap, "stereo_fusion", "--workspace_path", str(workspace), "--workspace_format", "COLMAP",
+            "--input_type", "geometric" if geom_consistency else "photometric", "--output_path", str(output_path),
+            "--StereoFusion.max_image_size", str(max_image_size)]
+
+
+def _require_dense_maps(workspace: Path) -> None:
+    for name in ("depth_maps", "normal_maps"):
+        directory = workspace / "stereo" / name
+        if not directory.is_dir() or not any(path.is_file() and path.stat().st_size for path in directory.iterdir()):
+            raise ReconstructionError(f"PatchMatch Stereo did not produce {name}: {directory}")
 
 
 def _require_file(path: Path, stage: str) -> None:
@@ -284,7 +307,7 @@ def run_reconstruction(
     colmap_executable: Optional[str] = None,
     matcher: str = "exhaustive",
     single_camera: bool = False,
-    run_dense: bool = True,
+    run_dense: bool = False,
     export_metadata: Optional[bool] = None,
     object_filter: bool = False,
     yolo_model: Optional[Path] = None,
@@ -292,6 +315,9 @@ def run_reconstruction(
     target_detection_index: Optional[int] = None,
     min_mask_views: int = 2,
     min_mask_ratio: float = 0.5,
+    dense_max_image_size: int = DENSE_MAX_IMAGE_SIZE,
+    dense_gpu_index: int = DENSE_GPU_INDEX,
+    dense_geom_consistency: bool = DENSE_GEOM_CONSISTENCY,
     runner=subprocess.run,
 ) -> ReconstructionResult:
     """Run validated COLMAP SfM and, optionally, MVS on a photo folder."""
@@ -315,6 +341,8 @@ def run_reconstruction(
         "ignored_files": [str(path) for path in inputs.ignored], "matcher": matcher,
         "single_camera": bool(single_camera), "sparse_succeeded": False,
         "mapping_succeeded": False, "sparse_ply_export_succeeded": False,
+        "dense_requested": bool(run_dense), "undistortion_succeeded": False,
+        "patch_match_succeeded": False, "stereo_fusion_succeeded": False,
         "dense_succeeded": False, "failed_stages": [],
         "registered_images": None, "reconstructed_cameras": None,
         "mean_reprojection_error": None,
@@ -374,13 +402,22 @@ def run_reconstruction(
 
     if run_dense:
         try:
+            dense_started = time.perf_counter()
             run_colmap([colmap, "image_undistorter", "--image_path", str(input_dir), "--input_path", str(model_dir),
                         "--output_path", str(dense_dir), "--output_type", "COLMAP"], "image undistortion", runner)
-            run_colmap([colmap, "patch_match_stereo", "--workspace_path", str(dense_dir),
-                        "--workspace_format", "COLMAP"], "PatchMatch stereo", runner)
-            run_colmap([colmap, "stereo_fusion", "--workspace_path", str(dense_dir), "--workspace_format", "COLMAP",
-                        "--output_path", str(dense_ply)], "stereo fusion", runner)
-            report.update({"dense_succeeded": True, "dense_points": ply_vertex_count(dense_ply)})
+            _require_file(dense_dir / "images" / next(iter(inputs.images)).name, "Image undistortion")
+            report["undistortion_succeeded"] = True
+            run_colmap(build_patch_match_command(colmap, dense_dir, dense_max_image_size, dense_gpu_index,
+                                                 dense_geom_consistency), "PatchMatch Stereo", runner)
+            _require_dense_maps(dense_dir)
+            report["patch_match_succeeded"] = True
+            run_colmap(build_stereo_fusion_command(colmap, dense_dir, dense_ply, dense_max_image_size,
+                                                   dense_geom_consistency), "Stereo fusion", runner)
+            report.update({"stereo_fusion_succeeded": True, "dense_succeeded": True,
+                           "dense_points": ply_vertex_count(dense_ply), "dense_point_cloud": str(dense_ply),
+                           "dense_duration_seconds": float(time.perf_counter() - dense_started),
+                           "dense_configuration": {"max_image_size": dense_max_image_size, "gpu_index": dense_gpu_index,
+                                                   "geometric_consistency": bool(dense_geom_consistency)}})
         except ReconstructionError as error:
             report["failed_stages"].append(str(error))
 
@@ -399,6 +436,10 @@ def main() -> None:
     parser.add_argument("--single-camera", action=argparse.BooleanOptionalAction, default=False,
                         help="Share one COLMAP camera model across all images.")
     parser.add_argument("--sparse-only", action="store_true", help="Skip undistortion, MVS, and stereo fusion.")
+    parser.add_argument("--dense", action="store_true", help="Run COLMAP undistortion, PatchMatch Stereo, and fusion.")
+    parser.add_argument("--dense-max-image-size", type=int, default=DENSE_MAX_IMAGE_SIZE)
+    parser.add_argument("--dense-use-gpu", type=int, default=DENSE_GPU_INDEX, help="COLMAP GPU index; use -1 for CPU.")
+    parser.add_argument("--dense-geom-consistency", action=argparse.BooleanOptionalAction, default=DENSE_GEOM_CONSISTENCY)
     parser.add_argument("--object-filter", action="store_true", help="Segment registered images and export an object-only sparse PLY.")
     parser.add_argument("--yolo-model", type=Path, help="Path to a local YOLO segmentation weight file.")
     parser.add_argument("--target-class", help="YOLO target class name or numeric class ID; defaults to the first detected class.")
@@ -406,13 +447,18 @@ def main() -> None:
     parser.add_argument("--min-mask-views", type=int, default=2, help="Minimum supporting mask views (must be at least 2).")
     parser.add_argument("--min-mask-ratio", type=float, default=0.5, help="Minimum in-mask support ratio across valid tracked views.")
     args = parser.parse_args()
+    if args.sparse_only and args.dense:
+        parser.error("--sparse-only and --dense cannot be used together.")
     try:
         result = run_reconstruction(args.input, args.output, args.colmap, args.matcher,
-                                    args.single_camera, not args.sparse_only,
+                                    args.single_camera, args.dense,
                                     export_metadata=not args.sparse_only, object_filter=args.object_filter,
                                     yolo_model=args.yolo_model, target_class=args.target_class,
                                     target_detection_index=args.target_detection_index,
-                                    min_mask_views=args.min_mask_views, min_mask_ratio=args.min_mask_ratio)
+                                    min_mask_views=args.min_mask_views, min_mask_ratio=args.min_mask_ratio,
+                                    dense_max_image_size=args.dense_max_image_size,
+                                    dense_gpu_index=args.dense_use_gpu,
+                                    dense_geom_consistency=args.dense_geom_consistency)
     except ReconstructionError as error:
         parser.exit(2, f"Reconstruction failed: {error}\n")
     print(f"Sparse point cloud: {result.sparse_point_cloud} ({result.report['sparse_points']} points)")
