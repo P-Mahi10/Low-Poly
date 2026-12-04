@@ -115,7 +115,20 @@ Run DUSt3R on all the photos, then auto-clean. `run_dust3r.py` writes `cameras.j
   --max-views 32 --niter 300 --min-conf-thr 3.0 --scene-graph swin-3
 .\.venv\Scripts\python.exe scripts\clean_dense_cloud.py -i outputs\human_v1\dust3r_dense.ply -o outputs\human_v1\person_clean.ply --auto
 ```
-If 32 views run out of GPU memory, add `--ga-device cpu`. Capture tips: walk a full circle at a steady distance with the whole body in frame, keep the pose fixed (arms move more than heads), and avoid close-ups that crop the legs.
+If 32 views run out of GPU memory, add `--ga-device cpu`.
+
+**Motion ghosts (head turns, arms moving):** run the multi-view majority vote on the whole-scene cloud before cleaning. Each point is checked against every other photo; points that most photos look straight through (empty space for them) are dropped, so the pose most photos agree on wins. No reference frame is chosen by hand.
+```powershell
+.\.venv\Scripts\python.exe scripts\consistency_filter.py -i outputs\human_v1\dust3r_dense.ply -o outputs\human_v1\dust3r_consistent.ply
+.\.venv\Scripts\python.exe scripts\clean_dense_cloud.py -i outputs\human_v1\dust3r_consistent.ply -o outputs\human_v1\person_clean.ply --auto
+```
+**Stacked faces (head turned between photos):** the vote cannot remove copies that are only a few centimetres apart, so the face ends up as 2-3 stacked layers. `single_layer.py` keeps one layer for the head and accepts holes instead: it keeps the best photo of the head, then the next best photo at least 60 degrees around from it, and so on, and gives every head point to the kept photo it faces most directly.
+```powershell
+.\.venv\Scripts\python.exe scripts\single_layer.py -i outputs\human_v1\person_clean.ply -o outputs\human_v1\person_single_layer.ply
+```
+`--region all` applies it to the whole body (much sparser), `--head-fraction` sets how much of the height counts as head (default 0.16), `--min-separation` the angle between kept photos. It needs original DUSt3R points, which `clean_dense_cloud.py --auto` now writes by default (`--voxel-output` gives the old voxel-averaged cloud).
+
+Tuning: `--tol` (relative depth tolerance, default 0.03), `--max-conflict` (default 0.6), `--min-conflicts` (default 3). Lower values remove more ghosting but also more real surface. `--save-removed` writes the dropped points for inspection. Capture tips: walk a full circle at a steady distance with the whole body in frame, keep the pose fixed (arms move more than heads), and avoid close-ups that crop the legs.
 
 ## 3. Convert cleaned point cloud to a mesh (optional)
 

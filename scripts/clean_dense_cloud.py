@@ -165,6 +165,7 @@ def clean_auto(
     one_sided: float = 0.95,
     outlier_std_ratio: float = 1.0,
     trim_factor: float = 1.0,
+    keep_original_points: bool = True,
     seed: int = 42,
 ) -> Tuple[int, int]:
     """Scale-free cleaning that works on DUSt3R clouds of any size.
@@ -211,7 +212,10 @@ def clean_auto(
         diag = float(np.linalg.norm(np.percentile(raw, 99, axis=0) - np.percentile(raw, 1, axis=0)))
         voxel_size = diag / 700.0
         print(f"auto: voxel size {voxel_size:.6f} (scene diagonal / 700)")
-    pcd = pcd.voxel_down_sample(voxel_size=voxel_size)
+    full = pcd
+    pcd, _, traces = full.voxel_down_sample_and_trace(voxel_size, full.get_min_bound() - voxel_size,
+                                                       full.get_max_bound() + voxel_size)
+    vidx = np.arange(len(pcd.points))  # voxel ids surviving each step, to map back to full-res points
     pts = np.asarray(pcd.points)
     n_pts = len(pts)
     spacing = float(np.median(np.asarray(pcd.compute_nearest_neighbor_distance())))
@@ -247,7 +251,9 @@ def clean_auto(
             remaining = np.delete(remaining, inliers)
 
     rest = pcd.select_by_index(np.nonzero(keep)[0])
-    filtered, _ = rest.remove_statistical_outlier(nb_neighbors=30, std_ratio=outlier_std_ratio)
+    vidx = vidx[np.nonzero(keep)[0]]
+    filtered, sor_idx = rest.remove_statistical_outlier(nb_neighbors=30, std_ratio=outlier_std_ratio)
+    vidx = vidx[np.asarray(sor_idx)]
     labels = np.asarray(filtered.cluster_dbscan(eps=eps, min_points=20))
     if not np.any(labels >= 0):
         raise RuntimeError("DBSCAN found no clusters.")
@@ -266,7 +272,15 @@ def clean_auto(
         chosen = best[1]
         print(f"auto: kept cluster {chosen} ({counts[chosen]} pts, {best[0]:.4f} from look-at point; "
               f"largest cluster had {counts.max()} pts)")
-    cleaned = filtered.select_by_index(np.nonzero(labels == chosen)[0])
+    vidx = vidx[labels == chosen]
+    if keep_original_points:
+        # write the original points of the kept voxels (full resolution, original positions;
+        # later steps such as single_layer.py can then still tell which photo each point came from)
+        orig = np.concatenate([np.asarray(traces[v]) for v in vidx])
+        orig = orig[orig >= 0]
+        cleaned = full.select_by_index(np.sort(orig))
+    else:
+        cleaned = filtered.select_by_index(np.nonzero(labels == chosen)[0])
 
     output_ply.parent.mkdir(parents=True, exist_ok=True)
     o3d.io.write_point_cloud(str(output_ply), cleaned)
@@ -293,6 +307,8 @@ def main() -> None:
                         help="cameras.json from run_dust3r.py (auto mode; auto-detected next to the input)")
     parser.add_argument("--no-planes", action="store_true",
                         help="Auto mode: skip background-plane removal (use for mask-isolated clouds)")
+    parser.add_argument("--voxel-output", action="store_true",
+                        help="Auto mode: write the voxel-averaged cloud instead of the original points")
     args = parser.parse_args()
 
     if args.auto:
@@ -305,6 +321,7 @@ def main() -> None:
             cameras_json=cams,
             voxel_size=args.voxel_size,
             remove_planes=not args.no_planes,
+            keep_original_points=not args.voxel_output,
         )
         pct = 100.0 * clean_count / raw_count if raw_count else 0.0
         print(f"Cleaned cloud: {args.output} ({clean_count}/{raw_count} points retained, {pct:.1f}%)")
