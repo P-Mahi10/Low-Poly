@@ -1,12 +1,12 @@
 # DUSt3R Dense Reconstruction & 3D Cleaning
 
-This workflow is an alternative to COLMAP PatchMatch Stereo for **low-resolution** or **smooth / textureless** objects where classical MVS leaves holes. It runs in `fp16` to fit within **4 GB VRAM** (e.g. GTX 1650 Ti) and cleans the resulting point cloud in 3D without needing YOLO.
+This workflow is an alternative to COLMAP PatchMatch Stereo for **low-resolution** or **smooth / textureless** objects where classical MVS leaves holes. It fits within **4 GB VRAM** (e.g. GTX 1650 Ti) and cleans the resulting point cloud in 3D without needing YOLO.
 
 ---
 
 ## 1. Run DUSt3R on an image folder
 
-[`scripts/run_dust3r.py`](../scripts/run_dust3r.py) samples evenly spaced keyframes from an input directory, runs DUSt3R pair inference (`swin-4`, `batch_size=1`, `fp16`), performs global alignment, and exports `dust3r_dense.ply`.
+[`scripts/run_dust3r.py`](../scripts/run_dust3r.py) samples evenly spaced keyframes from an input directory, runs DUSt3R pair inference (`swin-4`, `batch_size=1`; dust3r's own inference code runs in fp32), performs global alignment, and exports `dust3r_dense.ply`.
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\run_dust3r.py `
@@ -27,9 +27,46 @@ This workflow is an alternative to COLMAP PatchMatch Stereo for **low-resolution
 | `--niter` | `200` | Global alignment iterations (`200–300`). |
 | `--min-conf-thr` | `2.5` | Confidence threshold (`3.5–4.0` removes more edge-bleeding noise). |
 
+| `--scene-graph` | `swin-4` | Pair graph. `swin-4` wraps last view to first (full orbit). Use `swin-4-noncyclic` if the capture does not circle the subject, `swin-3` if alignment runs out of memory. |
+| `--ga-device` | same as model | Set to `cpu` to run only global alignment on the CPU when 24+ views run out of VRAM (slower). |
+| `--mask-dir` | none | Folder of foreground masks named like the images (e.g. CO3D `masks/`). |
+| `--auto-mask` | off | Segment the subject in every view with `models/yolo11n-seg.pt`. |
+| `--mask-class` | none | With `--auto-mask`: class to keep, e.g. `person`, `chair`. Default: largest, most central object. |
+| `--mask-erode` | `2` | Shrink masks by N pixels to drop background bleeding at the silhouette. |
+| `--mask-vote` | `0` (off) | Optional: a point must also fall inside this fraction of the other views' masks. Only use with reliable masks. |
+| `--min-mask-coverage` | `0.03` | Masks covering less than this fraction of the image are treated as broken and ignored (the view still helps alignment but adds no points). |
+
+Every run also writes `cameras.json` (K, R, t per view at original image resolution, OpenCV convention, same format as `importance/io_utils.load_cameras_from_json`).
+
+### Isolating the subject with masks (optional)
+Masks are opt-in; the default path is still `dust3r_dense.ply` + `clean_dense_cloud.py`. Note that the CO3D masks in `data/images/masks` are blank or near-empty for some frames (e.g. 27, 38, 75), which is why near-empty masks are ignored.
+Each DUSt3R point comes from one pixel of one view, so dropping pixels outside a 2D foreground mask removes the floor and walls without any 3D tuning. The result is `dust3r_object.ply`.
+
+```powershell
+# dataset that ships masks (CO3D)
+.\.venv\Scripts\python.exe scripts\run_dust3r.py -i data\images\images -o outputs\dust3r_co3d `
+  --max-views 20 --niter 300 --min-conf-thr 3.0 --mask-dir data\images\masks
+
+# your own photos: YOLO segmentation
+.\.venv\Scripts\python.exe scripts\run_dust3r.py -i data\input_images -o outputs\dust3r_masked `
+  --max-views 20 --niter 300 --min-conf-thr 3.0 --auto-mask --mask-class chair
+```
+For a person, use `--mask-class person` and ask them to stay completely still: any movement between photos produces ghosted double surfaces.
+
 ---
 
 ## 2. Remove floor plane & isolate the object in 3D
+
+### Auto mode (no tuning)
+`--auto` measures the point spacing and sets every threshold from it, removes floor/wall planes only if nearly all remaining geometry is on one side of them (a chair seat has legs below and back above, so it is kept), then keeps the largest connected cluster. It uses `cameras.json` next to the input when present.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\clean_dense_cloud.py -i outputs\dust3r_run\dust3r_dense.ply -o outputs\dust3r_run\object_clean.ply --auto
+# on a mask-isolated cloud, only drop specks:
+.\.venv\Scripts\python.exe scripts\clean_dense_cloud.py -i outputs\dust3r_masked\dust3r_object.ply -o outputs\dust3r_masked\object_clean.ply --auto --no-planes
+```
+
+### Manual mode
 
 [`scripts/clean_dense_cloud.py`](../scripts/clean_dense_cloud.py) removes the dominant floor plane via RANSAC, strips floating outliers via statistical outlier removal (SOR), and isolates the largest connected object cluster via DBSCAN.
 
@@ -70,6 +107,16 @@ COLMAP scenes have larger arbitrary scale (and auto-detect `dense/sparse` next t
 
 ---
 
+### People (and other subjects in cluttered rooms)
+Run DUSt3R on all the photos, then auto-clean. `run_dust3r.py` writes `cameras.json` next to the cloud and `--auto` picks it up: it finds the point every photo is aimed at, trims the scene around it, removes floor/walls only when the subject stays well clear of them, and keeps the cluster at that point (not just the largest one, which may be a row of desks).
+
+```powershell
+.\.venv\Scripts\python.exe scripts\run_dust3r.py -i data\input_images -o outputs\human_v1 `
+  --max-views 32 --niter 300 --min-conf-thr 3.0 --scene-graph swin-3
+.\.venv\Scripts\python.exe scripts\clean_dense_cloud.py -i outputs\human_v1\dust3r_dense.ply -o outputs\human_v1\person_clean.ply --auto
+```
+If 32 views run out of GPU memory, add `--ga-device cpu`. Capture tips: walk a full circle at a steady distance with the whole body in frame, keep the pose fixed (arms move more than heads), and avoid close-ups that crop the legs.
+
 ## 3. Convert cleaned point cloud to a mesh (optional)
 
 ```powershell
@@ -82,6 +129,6 @@ COLMAP scenes have larger arbitrary scale (and auto-detect `dense/sparse` next t
 ---
 
 ## Capture tips for clean results
-* **Cover all sides, including low angles:** If no photo sees the underside of an overhang (like a chair seat), any depth method will either leave it open or bleed downward from the front lip.
+* **Cover all sides, including low angles:** the CO3D chair in `data/images` is filmed only from above, so its underside cannot be reconstructed by any method; Poisson will just close it over. If no photo sees the underside of an overhang (like a chair seat), any depth method will either leave it open or bleed downward from the front lip.
 * **Keep the full object in frame** with 60–80% overlap between consecutive views.
 * **Chunky / textured objects** (e.g. matte/pebbled surfaces) reconstruct much more cleanly than thin metal legs or glossy flat plastic.
