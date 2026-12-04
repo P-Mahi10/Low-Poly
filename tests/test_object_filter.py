@@ -19,8 +19,9 @@ class _Tensor:
 
 class _Segmenter:
     names = {56: "chair"}
-    def __init__(self, detected=True): self.detected = detected
-    def predict(self, image, verbose=False):
+    def __init__(self, detected=True): self.detected = detected; self.kwargs = None
+    def predict(self, image, **kwargs):
+        self.kwargs = kwargs
         if not self.detected: return [SimpleNamespace(masks=None, boxes=None)]
         boxes = SimpleNamespace(cls=_Tensor([56]), conf=_Tensor([0.9]))
         masks = SimpleNamespace(data=_Tensor([np.ones((4, 4), dtype=float)]))
@@ -32,9 +33,14 @@ def _image(path): assert cv2.imwrite(str(path), np.zeros((8, 8, 3), dtype=np.uin
 
 def test_segmentation_saves_mask_and_records_missing_detection(tmp_path):
     image = tmp_path / "view.jpg"; _image(image)
-    result = segment_registered_images([image], tmp_path / "seg", target_class="chair", segmenter=_Segmenter())
+    segmenter = _Segmenter()
+    result = segment_registered_images([image], tmp_path / "seg", target_class=56, confidence=.4,
+                                       image_size=1024, segmenter=segmenter)
     assert result.masks["view.jpg"].shape == (8, 8)
     assert result.metadata["images"][0]["status"] == "detected"
+    assert result.metadata["images"][0]["mask_coverage"] == 1.0
+    assert result.metadata["inference_image_size"] == 1024
+    assert segmenter.kwargs == {"conf": .4, "imgsz": 1024, "retina_masks": True, "verbose": False}
     with pytest.raises(ReconstructionError, match="no usable target masks"):
         segment_registered_images([image], tmp_path / "missing", segmenter=_Segmenter(False))
 

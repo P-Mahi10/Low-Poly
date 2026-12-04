@@ -20,7 +20,8 @@ import numpy as np
 
 from config import (COLMAP_EXECUTABLE, INPUT_IMAGE_DIR, RECONSTRUCTION_OUTPUT_DIR,
                     SUPPORTED_IMAGE_EXTENSIONS, DENSE_MAX_IMAGE_SIZE, DENSE_GPU_INDEX,
-                    DENSE_GEOM_CONSISTENCY)
+                    DENSE_GEOM_CONSISTENCY, DEFAULT_SEGMENTATION_CONFIDENCE,
+                    DEFAULT_SEGMENTATION_IMAGE_SIZE)
 
 
 class ReconstructionError(RuntimeError):
@@ -315,6 +316,8 @@ def run_reconstruction(
     target_detection_index: Optional[int] = None,
     min_mask_views: int = 2,
     min_mask_ratio: float = 0.5,
+    segmentation_confidence: float = DEFAULT_SEGMENTATION_CONFIDENCE,
+    segmentation_image_size: int = DEFAULT_SEGMENTATION_IMAGE_SIZE,
     dense_max_image_size: int = DENSE_MAX_IMAGE_SIZE,
     dense_gpu_index: int = DENSE_GPU_INDEX,
     dense_geom_consistency: bool = DENSE_GEOM_CONSISTENCY,
@@ -393,7 +396,8 @@ def run_reconstruction(
             input_by_name = {path.name: path for path in inputs.images}
             paths = [input_by_name[image.name] for image in registered_images.values() if image.name in input_by_name]
             segmentation = segment_registered_images(paths, output_dir / "segmentation", yolo_model, target_class,
-                                                     target_detection_index, segmenter=None)
+                                                     target_detection_index, segmentation_confidence, segmentation_image_size,
+                                                     segmenter=None)
             stats = filter_sparse_points(model_dir, segmentation.masks, object_sparse_ply, min_mask_views, min_mask_ratio)
             report["object_filter"] = {"requested": True, "status": "succeeded", "output": str(object_sparse_ply),
                                        "segmentation_metadata": str(segmentation.metadata_path), **stats}
@@ -444,6 +448,10 @@ def main() -> None:
     parser.add_argument("--yolo-model", type=Path, help="Path to a local YOLO segmentation weight file.")
     parser.add_argument("--target-class", help="YOLO target class name or numeric class ID; defaults to the first detected class.")
     parser.add_argument("--target-detection-index", type=int, help="Optional YOLO detection index to select in each image.")
+    parser.add_argument("--segmentation-confidence", type=float, default=DEFAULT_SEGMENTATION_CONFIDENCE,
+                        help="YOLO confidence threshold passed to model.predict(conf=...).")
+    parser.add_argument("--segmentation-image-size", type=int, default=DEFAULT_SEGMENTATION_IMAGE_SIZE,
+                        help="YOLO inference image size; larger values can help small views at greater cost.")
     parser.add_argument("--min-mask-views", type=int, default=2, help="Minimum supporting mask views (must be at least 2).")
     parser.add_argument("--min-mask-ratio", type=float, default=0.5, help="Minimum in-mask support ratio across valid tracked views.")
     args = parser.parse_args()
@@ -456,6 +464,8 @@ def main() -> None:
                                     yolo_model=args.yolo_model, target_class=args.target_class,
                                     target_detection_index=args.target_detection_index,
                                     min_mask_views=args.min_mask_views, min_mask_ratio=args.min_mask_ratio,
+                                    segmentation_confidence=args.segmentation_confidence,
+                                    segmentation_image_size=args.segmentation_image_size,
                                     dense_max_image_size=args.dense_max_image_size,
                                     dense_gpu_index=args.dense_use_gpu,
                                     dense_geom_consistency=args.dense_geom_consistency)

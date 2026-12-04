@@ -3,7 +3,9 @@
 This repository has two deliberately separate stages:
 
 1. **Reconstruction:** COLMAP turns an ordinary folder of overlapping object
-   photographs into sparse and dense RGB point clouds.
+   photographs into sparse and dense RGB point clouds. Optional YOLO
+   post-filtering produces an object-focused dense cloud while preserving the
+   original cloud and its COLMAP normals.
 2. **Guidance:** the `importance/` package consumes a reconstructed mesh and
    optional calibrated views to export geometric and structural guidance.
 
@@ -33,8 +35,9 @@ python run_pipeline.py `
 ```
 
 Use `--matcher sequential` only for a genuinely ordered capture sequence, and
-`--sparse-only` to skip dense MVS. The detailed workflow, outputs, camera
-convention, and viewer instructions are in
+`--sparse-only` to skip dense MVS. The detailed workflow, outputs, YOLO
+filtering, normal-bearing point-cloud contract, camera convention, and viewer
+instructions are in
 [docs/colmap-reconstruction.md](docs/colmap-reconstruction.md).
 
 ## Guidance stage

@@ -8,7 +8,8 @@ from typing import Any, Dict, Mapping, Optional, Sequence, Tuple, Union
 import cv2
 import numpy as np
 
-from config import DEFAULT_SEGMENTATION_CONFIDENCE, YOLO_SEGMENTATION_MODEL
+from config import (DEFAULT_SEGMENTATION_CONFIDENCE, DEFAULT_SEGMENTATION_IMAGE_SIZE,
+                    YOLO_SEGMENTATION_MODEL)
 from reconstruction.colmap_pipeline import ReconstructionError
 
 
@@ -50,11 +51,14 @@ def _class_id(names: Any, target_class: Optional[Union[int, str]]) -> Optional[i
 def segment_registered_images(
     image_paths: Sequence[Path], output_dir: Path, model_path: Optional[Path] = None,
     target_class: Optional[Union[int, str]] = None, detection_index: Optional[int] = None,
-    confidence: float = DEFAULT_SEGMENTATION_CONFIDENCE, segmenter=None,
+    confidence: float = DEFAULT_SEGMENTATION_CONFIDENCE,
+    image_size: int = DEFAULT_SEGMENTATION_IMAGE_SIZE, segmenter=None,
 ) -> SegmentationResult:
     """Segment each registered image and save masks plus explicit missing detections."""
     if not 0 <= confidence <= 1:
         raise ValueError("confidence must be in [0, 1].")
+    if image_size <= 0:
+        raise ValueError("image_size must be positive.")
     segmenter = segmenter or load_segmenter(model_path)
     masks_dir = Path(output_dir) / "masks"
     masks_dir.mkdir(parents=True, exist_ok=True)
@@ -67,19 +71,23 @@ def segment_registered_images(
         if image is None:
             records.append({"image": path.name, "status": "unreadable"})
             continue
-        result = segmenter.predict(image, verbose=False)[0]
+        result = segmenter.predict(image, conf=confidence, imgsz=image_size,
+                                   retina_masks=True, verbose=False)[0]
         if result.masks is None or result.boxes is None:
-            records.append({"image": path.name, "status": "missing_detection"})
+            records.append({"image": path.name, "status": "missing_detection", "reason": "no_instances"})
             continue
         classes = result.boxes.cls.cpu().numpy().astype(int)
         scores = result.boxes.conf.cpu().numpy().astype(float)
         raw_masks = result.masks.data.cpu().numpy()
         candidates = [index for index, (class_id, score) in enumerate(zip(classes, scores))
                       if score >= confidence and (selected_class is None or class_id == selected_class)]
+        class_candidates = len(candidates)
         if detection_index is not None:
             candidates = [index for index in candidates if index == detection_index]
         if not candidates:
-            records.append({"image": path.name, "status": "missing_detection", "candidates": 0})
+            records.append({"image": path.name, "status": "missing_detection",
+                            "reason": "no_target_class_at_threshold", "instances": len(classes),
+                            "target_class_candidates": class_candidates})
             continue
         chosen = max(candidates, key=lambda index: (scores[index], np.count_nonzero(raw_masks[index])))
         if selected_class is None:
@@ -95,8 +103,12 @@ def segment_registered_images(
         records.append({"image": path.name, "status": "detected", "mask": str(mask_path),
                         "class_id": int(classes[chosen]), "class_name": str(names.get(int(classes[chosen]), classes[chosen])),
                         "confidence": float(scores[chosen]), "detection_index": int(chosen),
-                        "mask_pixels": int(np.count_nonzero(mask))})
-    metadata = {"target_class": selected_class, "confidence_threshold": confidence, "images": records,
+                        "mask_pixels": int(np.count_nonzero(mask)),
+                        "mask_coverage": float(np.count_nonzero(mask) / mask.size),
+                        "mask_width": int(mask.shape[1]), "mask_height": int(mask.shape[0]),
+                        "instances": len(classes), "target_class_candidates": class_candidates})
+    metadata = {"target_class": selected_class, "confidence_threshold": confidence,
+                "inference_image_size": image_size, "retina_masks": True, "images": records,
                 "detected_images": len(masks), "missing_detections": len(image_paths) - len(masks)}
     metadata_path = Path(output_dir) / "detections.json"
     metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
