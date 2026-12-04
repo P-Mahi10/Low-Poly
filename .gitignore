@@ -6,3 +6,4 @@ __pycache__/
 /scripts
 /data/input_images/*
 !/data/input_images/.gitkeep
+/third_party/
