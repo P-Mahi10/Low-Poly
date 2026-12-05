@@ -66,6 +66,29 @@ def reconstruct_with_open3d(
     return verts, faces
 
 
+def reconstruct_with_open3d_given_normals(
+    pcd,
+    depth: int = 8,
+    density_trim_percentile: float = 5.0,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Screened Poisson on a cloud that already carries oriented normals (e.g. complete_head.py
+    output, where normals face the photo each point came from). Re-estimating them here would
+    lose that orientation. Keeps only the largest connected piece after density trimming."""
+    import open3d as o3d
+
+    mesh, densities = o3d.geometry.TriangleMesh.create_from_point_cloud_poisson(pcd, depth=depth)
+    densities = np.asarray(densities)
+    if len(densities) > 0 and density_trim_percentile > 0:
+        mesh.remove_vertices_by_mask(densities < np.percentile(densities, density_trim_percentile))
+    clusters, counts, _ = mesh.cluster_connected_triangles()
+    clusters, counts = np.asarray(clusters), np.asarray(counts)
+    if len(counts) > 1:
+        mesh.remove_triangles_by_mask(clusters != int(np.argmax(counts)))
+        mesh.remove_unreferenced_vertices()
+        print(f"Kept the largest of {len(counts)} connected pieces")
+    return np.asarray(mesh.vertices, dtype=np.float64), np.asarray(mesh.triangles, dtype=np.int64)
+
+
 def reconstruct_with_scipy_trimesh(
     points: np.ndarray,
     alpha: float = 0.15,
@@ -109,8 +132,15 @@ def pointcloud_to_mesh(
         has_open3d = False
 
     if has_open3d:
-        print(f"Reconstructing mesh using Open3D Screened Poisson (depth={poisson_depth})...")
-        verts, faces = reconstruct_with_open3d(points, camera_centers, depth=poisson_depth)
+        import open3d as o3d
+
+        given = o3d.io.read_point_cloud(str(point_cloud_path))
+        if given.has_normals():
+            print(f"Input has normals; using them as-is. Screened Poisson (depth={poisson_depth})...")
+            verts, faces = reconstruct_with_open3d_given_normals(given, depth=poisson_depth)
+        else:
+            print(f"Reconstructing mesh using Open3D Screened Poisson (depth={poisson_depth})...")
+            verts, faces = reconstruct_with_open3d(points, camera_centers, depth=poisson_depth)
     else:
         print("Open3D not installed. Using Trimesh/Scipy surface reconstruction fallback...")
         verts, faces = reconstruct_with_scipy_trimesh(points)
