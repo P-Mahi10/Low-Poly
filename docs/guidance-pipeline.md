@@ -13,6 +13,16 @@ mesh ──► repair ──► 3D cues ─┐
 images + cameras ─► 2D cues ─► lifting ─┘
 ```
 
+## Use in run_pipeline.py
+
+For objects, `run_pipeline.py` decimates with this package's vertex importance (see [pipeline.md](pipeline.md)).
+It calls it through `scripts/importance_body.py`, which changes one thing: the curvature in `cues_3d.py` is
+`|n . mean(v_j - v_i)|`, a length, so on a mesh with uneven triangles the big ones score high regardless of shape.
+The script divides it by the mean squared edge length of the same neighbourhood (`2|n.d|/l^2`, about the mean
+curvature), measures it over 2 and 4 rings instead of 1 and 3, and log-scales it against its median. Pass
+`--original-curvature` to run the package unchanged. For people the face and joints matter more than shape, so
+measured identity and bending importance are used instead.
+
 ## Inputs
 
 | Input | Format | Required | Notes |

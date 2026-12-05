@@ -11,7 +11,8 @@ renderer and no GPU) to maximise the ArcFace likeness between renders and photos
             (penalty once the median landmark error grows by more than 0.2 px).
 
 The hair stays as it was (the offset hair_volume.py added is carried over). Output: the refined
-5,023-vertex head (colours of --mesh) and <out>.json with the coefficients and scores. Then run
+5,023-vertex head (colours of --mesh), <out>_nohair.ply (the same head without the hair offset, which
+fit_smplx.py --head-base needs) and <out>.json with the coefficients and scores. Then run
 texture_head.py on it. About 3 s per candidate on 4 CPU cores: 25 generations x 12 is ~15 minutes.
 
   python scripts/refine_identity.py --mesh outputs/human_v1/flame_mica_hair.ply --base outputs/human_v1/flame_mica.ply \
@@ -111,6 +112,10 @@ def main() -> None:
     print(f"refined: ~20 deg {s_mid:.3f} (was {s_mid0:.3f}), ~50 deg {s_side:.3f} (was {s_side0:.3f}, not used "
           f"in the search), landmarks {lmk:.2f}px (was {lmk0:.2f})")
 
+    nohair = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(make(xb) - hair), o3d.utility.Vector3iVector(F))
+    nohair.compute_vertex_normals()
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    o3d.io.write_triangle_mesh(str(args.output.with_name(args.output.stem + "_nohair.ply")), nohair)
     out = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(make(xb)), o3d.utility.Vector3iVector(F))
     out.vertex_colors = mh.vertex_colors
     out.compute_vertex_normals()

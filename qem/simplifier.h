@@ -149,6 +149,10 @@ private:
         history_.add(rec);
 
         faqem_.merge(u, v, kept);
+        if (!opt_.ml.vertex_importance.empty()) {  // the merged vertex keeps the larger importance
+            auto& vi = opt_.ml.vertex_importance;
+            vi[static_cast<std::size_t>(kept)] = std::max(vi[static_cast<std::size_t>(u)], vi[static_cast<std::size_t>(v)]);
+        }
         for (auto& t : terms_) t.term->on_collapse(u, v, kept);
         ++stats_.collapses;
 

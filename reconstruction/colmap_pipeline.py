@@ -478,3 +478,7 @@ def main() -> None:
         print("Dense reconstruction failed; the sparse reconstruction was preserved. See reconstruction_report.json.")
     if result.report["object_filter"]["requested"]:
         print(f"Object filtering: {result.report['object_filter']['status']}")
+
+
+if __name__ == "__main__":
+    main()

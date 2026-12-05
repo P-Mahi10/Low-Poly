@@ -4,7 +4,7 @@ A brief description of the source files and the sample data in this project.
 
 | File | What it does |
 |---|---|
-| `main.cpp` | Program entry point. Parses command-line arguments, loads and cleans the input mesh, configures the simplifier, optionally loads COLMAP cameras and silhouette masks, runs simplification, and writes the output mesh and optional history. |
+| `main.cpp` | Program entry point. Parses command-line arguments, loads and cleans the input mesh, reads optional per-vertex importance (`--importance`, matched by nearest vertex), configures the simplifier, optionally loads COLMAP cameras and silhouette masks, runs simplification, and writes the output mesh and optional history. |
 | `types.h` | Defines the shared CGAL mesh types, the small `Vec3` math helper, the 4×4 quadric representation, and the ML hint structures for vertex importance and protected vertices/edges. |
 | `cost.h` | Implements the simplification cost functions. It contains the feature-aware quadric error metric (FA-QEM), geometric/boundary/sharp-feature penalties, normal-deviation penalty, and the optional multi-view silhouette cost term. |
 | `simplifier.h` | Runs the edge-collapse simplification loop. It maintains a priority queue of candidate edges, evaluates costs, checks candidate collapses, updates nearby candidates, and records each accepted collapse. |
@@ -25,4 +25,4 @@ A brief description of the source files and the sample data in this project.
 6. `history.h` records accepted collapses when history output is requested.
 7. `main.cpp` writes the final simplified mesh.
 
-**Note:** The ML fields in `types.h` are integration hooks only at this stage. This project does not currently load or execute an ML model.
+**Note:** `--importance FILE` fills the vertex-importance field in `types.h` (cost multiplier `1 + boost * I`, the larger value kept when two vertices merge, in `simplifier.h`). The protected vertex/edge fields are not used.

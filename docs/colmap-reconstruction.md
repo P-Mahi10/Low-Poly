@@ -1,5 +1,7 @@
 # COLMAP Reconstruction
 
+The original point-cloud route, kept as an alternative. `run_pipeline.py` (see [pipeline.md](pipeline.md)) uses DUSt3R instead; COLMAP is run on its own with `python -m reconstruction.colmap_pipeline`, and its dense cloud can be cleaned with `scripts/clean_dense_cloud.py` (see [dust3r-reconstruction.md](dust3r-reconstruction.md)).
+
 ## Requirements
 
 COLMAP is an external application, not a Python package dependency. Install a
@@ -8,7 +10,7 @@ Windows build of COLMAP, then either add `colmap.exe` to `PATH`, set
 
 ```powershell
 $env:COLMAP_EXECUTABLE = 'C:\Program Files\COLMAP\COLMAP.bat'
-python run_pipeline.py --input data\input_images
+python -m reconstruction.colmap_pipeline --input data\input_images
 ```
 
 ## Input photographs
@@ -28,19 +30,19 @@ overlap between neighboring viewpoints.
 Default sparse + dense reconstruction:
 
 ```powershell
-python run_pipeline.py --input data\my_object --output outputs\reconstruction
+python -m reconstruction.colmap_pipeline --input data\my_object --output outputs\reconstruction
 ```
 
 Sparse only:
 
 ```powershell
-python run_pipeline.py --input data\my_object --sparse-only
+python -m reconstruction.colmap_pipeline --input data\my_object --sparse-only
 ```
 
 Sparse plus dense PatchMatch reconstruction:
 
 ```powershell
-python run_pipeline.py --input data\my_object --output outputs\reconstruction `
+python -m reconstruction.colmap_pipeline --input data\my_object --output outputs\reconstruction `
   --colmap "D:\colmap-x64-windows-cuda\COLMAP.bat" --dense
 ```
 
@@ -52,7 +54,7 @@ Dense defaults target a 4 GB GTX 1650 Ti: GPU index `0`, maximum image size
 Ordered capture sequence with a shared camera model:
 
 ```powershell
-python run_pipeline.py `
+python -m reconstruction.colmap_pipeline `
   --input data\my_object `
   --matcher sequential `
   --single-camera
@@ -143,7 +145,7 @@ additional object-focused point cloud:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-python run_pipeline.py --sparse-only `
+python -m reconstruction.colmap_pipeline --sparse-only `
   --colmap "D:\colmap-x64-windows-cuda\COLMAP.bat" `
   --object-filter `
   --target-class chair `
