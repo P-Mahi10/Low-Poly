@@ -194,6 +194,15 @@ ArcFace likeness (photos against each other 0.78): plain FLAME 0.44, MICA 0.46, 
 ```
 Likeness check: ArcFace on renders posed into each photo (16 photos); scores in the MICA paragraph above.
 
+**Body (SMPL-X):** the person stood still in a T-pose while the photos were taken all round, so SMPL-X (whose head is FLAME's mesh) is fitted to all 32 photos with the DUSt3R cameras. `body_observations.py` finds MediaPipe Pose joints and a person mask (selfie_multiclass) in every photo; `fit_smplx.py` starts from the joints triangulated across photos (SMPL-X's rest pose is a T-pose, so one similarity places it), fits shape (16 betas), pose and scale to the joints with SMPL-X's head held on the refined FLAME head, then to the masks (every vertex inside each mask, every mask edge covered), with a small per-photo correction of the body's place (median 2.6 deg, 0.4 cm here). Clothes and real proportions come from smooth, left-right symmetric bulges along the surface normals (none on head or hands). The DUSt3R cloud term is off by default (`--w-cloud`): the cloud is flattened front to back, as with the head. The refined head (with hair) then replaces SMPL-X's head, blended over the neck. `texture_body.py` colours a 167k-vertex subdivision from the photos, with the front of the head from the close-up head texture. Outline overlap with the masks: median IoU 0.82. Needs `models\smplx\SMPLX_NEUTRAL.npz` and `SMPL-X__FLAME_vertex_ids.npy` (smpl-x.is.tue.mpg.de). `_params.json` keeps the joints for later (importance map).
+```powershell
+.\.venv\Scripts\python.exe scripts\body_observations.py --images data\input_images --cameras outputs\human_v1\cameras.json -o outputs\body_obs
+.\.venv\Scripts\python.exe scripts\fit_smplx.py --obs outputs\body_obs --cameras outputs\human_v1\cameras.json --cloud outputs\human_v1\person_head_completed.ply `
+  --head outputs\human_v1\flame_mica_refined.ply --head-base outputs\human_v1\flame_mica_refined_nohair.ply -o outputs\human_v1\body_smplx
+.\.venv\Scripts\python.exe scripts\texture_body.py --body outputs\human_v1\body_smplx.ply --params outputs\human_v1\body_smplx_params.json `
+  --cameras outputs\human_v1\cameras.json --images data\input_images --head-textured outputs\human_v1\flame_mica_refined_textured.ply -o outputs\human_v1\body_smplx_textured.ply
+```
+
 **Tried and not used (kept for reference):** reconstructing the head crops on their own (`run_dust3r.py` / `run_mast3r.py` on outputs\head_crops, then `merge_head.py`) rebuilds the head but not where the crop cameras were, so the merge fails. `run_dust3r_known_poses.py` (crops with the body's camera poses locked) + `merge_head.py --same-frame` is written and tested on a dummy model but has not been run. MASt3R on the full photos was not run either:
 ```powershell
 .\.venv\Scripts\python.exe scripts\run_mast3r.py -i data\input_images -o outputs\human_mast3r --max-views 32 --scene-graph swin-3
