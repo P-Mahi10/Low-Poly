@@ -119,6 +119,18 @@ Tested on the white chair (`outputs\dust3r_chair\dust3r_chair_clean.ply`) and th
   they broke apart, so it is not used. Bilateral normal filtering of the surface (`object_mesh.py
   --feature-smooth 10`) evened the seat, kept the legs, and moved the surface less than 0.01% of the diagonal
   further from the cloud. With it the importance gain became consistent on both chairs (thin parts 10–26% better).
+- **Torn, crumpled low poly** (Dec 2026): 30 Taubin passes pulled the two sides of the seat and backrest (a few
+  voxels thick) through each other (5% of edges folded over, self-intersections), and a dense cloud gave voxels so
+  small that its noise became lumps. Taubin is now off and the voxel is at most 1/72 of the object's diagonal. White
+  chair (`dust3r_chair_clean.ply`), plain / importance, mean dist, thin parts, outline IoU: 300: 0.23 / 0.24,
+  0.33 / 0.29, 0.938 / 0.943; 1,000: 0.067 / 0.069, 0.065 / 0.058, 0.984 / 0.983; 3,000: 0.019 / 0.019,
+  0.020 / 0.016, 0.996 / 0.997 (was 0.36 / 0.32, 0.64 / 0.56, 0.853 / 0.866 at 300). The cost: the coarser voxels make
+  thin parts thicker, so the high-res surface sits further from the cloud (mean 1.6% of the diagonal, was 1.0%).
+- **Flat parts flattened** (`object_mesh.py --flatten 15`): seat and backrest are found from smoothed face normals and
+  moved onto their planes, so QEM covers each with a few large triangles. White chair, plain / importance, thin
+  parts: 300: 0.36 / 0.31, 1,000: 0.065 / 0.060, 3,000: 0.021 / 0.017; mean dist 0.23, 0.068, 0.019; IoU 0.93,
+  0.98, 0.995. The bump under the seat is in the cloud itself (DUSt3R guesses surface under the seat, which no
+  photo saw); morphological opening removed it but also the legs, so it stays.
 - **Importance curve** I² instead of I: no better than a higher boost.
 - **"Cheaper unimportant areas"** is the same as a higher boost here: the order of collapses only depends on the
   ratio between the most and least important multipliers.

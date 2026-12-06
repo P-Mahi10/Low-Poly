@@ -1,3 +1,0 @@
-/home/zom/Projects/low_poly/build/CMakeFiles/recon.dir
-/home/zom/Projects/low_poly/build/CMakeFiles/edit_cache.dir
-/home/zom/Projects/low_poly/build/CMakeFiles/rebuild_cache.dir

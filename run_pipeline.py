@@ -230,13 +230,14 @@ def person(st: Stages, images: Path, n_images: int, gender: str, mode: str, face
         base, imp_v = w / "body_textured.ply", I[cKDTree(bv).query(tv)[1]]
     from make_lowpoly import make_lowpoly
     paths = make_lowpoly(base, w / "body_textured.ply", out / f"{name}_lowpoly_{faces}", faces, imp_v, boost, qem_exe,
-                         log=st.logs / "lowpoly_qem.log")
+                         log=st.logs / f"lowpoly_qem{sfx}.log")
     colour_views(paths[0], cams, st.report / f"lowpoly_{faces}_views.png", f"low poly, {faces} triangles", **head)
     return paths
 
 
 # ------------------------------------------------------------------ object
-def obj(st: Stages, images: Path, n_images: int, mode: str, faces: int, boost, qem_exe, out: Path, name: str) -> list:
+def obj(st: Stages, images: Path, n_images: int, mode: str, faces: int, boost, qem_exe, out: Path, name: str,
+        surface: str = "mc") -> list:
     w = st.work
     d = w / "dust3r"
     cams = d / "cameras.json"
@@ -244,28 +245,31 @@ def obj(st: Stages, images: Path, n_images: int, mode: str, faces: int, boost, q
                                        "--min-conf-thr", 3.0], [d / "dust3r_dense.ply", cams])
     st.run("clean cloud", "clean_dense_cloud.py", ["-i", d / "dust3r_dense.ply", "-o", w / "object_clean.ply", "--auto",
                                                    "--cameras", cams], [w / "object_clean.ply"])
-    st.run("closed surface", "object_mesh.py", ["-i", w / "object_clean.ply", "-o", w / "object_mesh.ply"],
-           [w / "object_mesh.ply"])
+    # mc: voxels + marching cubes (default); poisson: the earlier screened Poisson surface, kept for comparison.
+    # Each has its own files, so switching does not reuse the other's surface or importance.
+    sfx = "" if surface == "mc" else "_poisson"
+    hr = w / f"object_mesh{sfx}.ply"
+    st.run("closed surface", "object_mesh.py", ["-i", w / "object_clean.ply", "-o", hr, "--surface", surface,
+                                                "--cameras", cams], [hr])
     from make_lowpoly import make_lowpoly
     from report_views import colour_views, heatmap
-    hr = w / "object_mesh.ply"
-    colour_views(hr, cams, st.report / "highres_views.png", "high res")
+    colour_views(hr, cams, st.report / f"highres{sfx}_views.png", "high res")
     if mode == "highres":
-        return export_highres(hr, out / f"{name}_highres")
-    imp = w / "importance"
+        return export_highres(hr, out / f"{name}_highres{sfx}")
+    imp = w / f"importance{sfx}"
     st.run("object importance", "object_importance.py", ["--mesh", hr, "--images", images, "--cameras", cams, "-o", imp],
            [Path(str(imp) + ".npy")])
     I = np.load(str(imp) + ".npy")  # one value per vertex of object_mesh.ply: shape, thin parts, tips and rims
-    heatmap(hr, I, cams, st.report / "importance.png", "importance (shape, thin parts, tips)")
-    paths = make_lowpoly(hr, hr, out / f"{name}_lowpoly_{faces}", faces, I, boost, qem_exe, log=st.logs / "lowpoly_qem.log")
-    colour_views(paths[0], cams, st.report / f"lowpoly_{faces}_views.png", f"low poly, {faces} triangles")
+    heatmap(hr, I, cams, st.report / f"importance{sfx}.png", "importance (shape, thin parts, tips)")
+    paths = make_lowpoly(hr, hr, out / f"{name}_lowpoly_{faces}{sfx}", faces, I, boost, qem_exe, log=st.logs / f"lowpoly_qem{sfx}.log")
+    colour_views(paths[0], cams, st.report / f"lowpoly_{faces}{sfx}_views.png", f"low poly, {faces} triangles")
     return paths
 
 
 # ------------------------------------------------------------------ entry points
 def run(images, name: str, mode: str = "lowpoly", faces: int = 2000, subject: str = "auto", gender: str = "neutral",
         output_root=ROOT / "outputs", fresh: bool = False, tune: bool = False, focus: str = FOCUS, mix=None,
-        boost: float | None = None, qem_exe=None, python: str = sys.executable) -> list:
+        boost: float | None = None, qem_exe=None, python: str = sys.executable, surface: str = "mc") -> list:
     """Reconstruct the photos in `images`; returns the final mesh files (.ply and .glb).
     People: focus 'joints', 'both' or 'face' picks the importance mix and boost (PERSON_FOCUS); mix/boost override it."""
     images = Path(images)
@@ -284,7 +288,7 @@ def run(images, name: str, mode: str = "lowpoly", faces: int = 2000, subject: st
         fm, fb = PERSON_FOCUS[focus]
         paths = person(st, images, len(ims), gender, mode, faces, mix or fm, boost or fb, tune, qem_exe, out, name)
     else:
-        paths = obj(st, images, len(ims), mode, faces, boost or BOOST, qem_exe, out, name)
+        paths = obj(st, images, len(ims), mode, faces, boost or BOOST, qem_exe, out, name, surface)
     print(f"done in {(time.time() - t0) / 60:.0f} min: " + ", ".join(str(p) for p in paths))
     return paths
 
@@ -300,6 +304,8 @@ def main() -> None:
     ap.add_argument("--focus", choices=list(PERSON_FOCUS), default=FOCUS,
                     help="person, low poly: where the triangles go: joints (for animation), face, or both")
     ap.add_argument("--tune", action="store_true", help="person, low poly: search the importance mix (~15 min more)")
+    ap.add_argument("--surface", choices=["mc", "poisson"], default="mc",
+                    help="object: surface from voxels + marching cubes (default) or screened Poisson (the earlier method)")
     ap.add_argument("--fresh", action="store_true", help="redo every stage instead of reusing work/")
     ap.add_argument("--qem-exe", type=Path, help="lowpoly executable (default: looked for in qem/build/)")
     ap.add_argument("--output-root", type=Path, default=ROOT / "outputs")
@@ -313,7 +319,7 @@ def main() -> None:
         ans = input("How many triangles? [2000] > ").strip()
         faces = int(ans) if ans else 2000
     run(a.images, a.name or a.images.resolve().name, mode, faces or 2000, a.subject, a.gender, a.output_root,
-        a.fresh, a.tune, a.focus, qem_exe=a.qem_exe)
+        a.fresh, a.tune, a.focus, qem_exe=a.qem_exe, surface=a.surface)
 
 
 if __name__ == "__main__":

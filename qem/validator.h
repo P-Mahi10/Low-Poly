@@ -17,6 +17,10 @@ public:
 
     CollapseValidator(ValidatorParams p, const MLHints& ml) : p_(p), ml_(ml) {}
 
+    // Second pass when the queue runs dry above the target: allow thinner triangles (a thin leg or rim can only
+    // be kept with a few long faces) and slightly larger normal turns. Topology checks are never relaxed.
+    void relax() { p_.min_triangle_quality *= 0.1; p_.min_normal_cos = std::min(p_.min_normal_cos, -0.2); }
+
     Result check(const Mesh& m, Edge e, Vertex u, Vertex v, const Vec3& target) const {
         if (ml_.is_protected(u, v, e)) return Result::Protected;
         if (on_border(m, u) && on_border(m, v) && !on_border(m, e))

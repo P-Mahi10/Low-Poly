@@ -110,6 +110,7 @@ For low poly the pipeline checks for the program before starting, so a missing b
 | `--gender` | `neutral` | SMPL-X body model for people. `male`/`female` fit better: the neutral model mixes both shapes |
 | `--focus` | `joints` | people, low poly: where the triangles go, `joints`, `face` or `both` (see "Low poly and importance") |
 | `--tune` | off | people, low poly: search the importance mix for this subject (about 15 more minutes) |
+| `--surface` | `mc` | object: `mc` = voxels + marching cubes; `poisson` = screened Poisson, the earlier surface, kept for comparison (it boxes in thin legs and leaves holes, so QEM can stop above the budget); each writes its own files (`*_poisson`) |
 | `--fresh` | off | redo every stage instead of reusing what `work\` already has |
 | `--qem-exe` | found in `qem\build\` | the `lowpoly` program |
 | `--output-root` | `outputs` | folder that `<name>\` is created in |
@@ -185,7 +186,7 @@ the photos. The body fit ignores the cloud by default (`fit_smplx.py --w-cloud`)
 | --- | --- | --- | --- |
 | 1 | Cameras and dense cloud (≤20 views) | `run_dust3r.py` | `dust3r\` |
 | 2 | Floor/wall planes and specks removed, the object's cluster kept (thresholds from the point spacing) | `clean_dense_cloud.py --auto` | `object_clean.ply` |
-| 3 | Closed surface: the cloud is turned into voxels (2.5 × the point spacing), small gaps are closed, the inside is filled, and the surface is extracted (marching cubes) and smoothed; then bilateral normal filtering evens out the bumps left by cloud noise while keeping creases (without it QEM spends triangles on the bumps and the low poly comes out spiky); vertex colours from the 4 nearest cloud points | `object_mesh.py` | `object_mesh.ply` (the high-res result) |
+| 3 | Closed surface: the cloud is turned into voxels (2.5 × the point spacing, but at most 72 across the object), small gaps are closed, the inside is filled, and the surface is extracted (marching cubes); then bilateral normal filtering evens out the bumps left by cloud noise while keeping creases (without it QEM spends triangles on the bumps and the low poly comes out spiky); flat parts such as the seat and backrest are then moved onto their planes, so the low poly covers each with a few large triangles; vertex colours from the 4 nearest cloud points | `object_mesh.py` | `object_mesh.ply` (the high-res result) |
 | 4 | Low poly only: object importance (shape, thin parts, tips and rims, see below), then importance-weighted QEM | `object_importance.py`, `make_lowpoly.py` | `importance.npy`, the final mesh |
 
 The surface from step 3 is always closed and has no pinched spots, so QEM can reach any budget; real openings
