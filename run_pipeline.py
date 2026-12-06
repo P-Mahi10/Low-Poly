@@ -6,9 +6,9 @@
 Two routes, picked automatically (override with --subject):
   person  DUSt3R cameras and cloud -> MICA/FLAME head refined for ArcFace likeness, with hair -> SMPL-X body
           fitted to joints and outlines -> colours from the photos -> (low poly) importance-weighted QEM,
-          importance = face likeness + bending, measured on this subject
-  object  DUSt3R cloud -> 3D clean-up -> Poisson mesh coloured from the cloud -> (low poly) QEM weighted by
-          the importance/ package's shape cues
+          importance = joints (skinning blend zones) and/or face likeness, see --focus
+  object  DUSt3R cloud -> 3D clean-up -> closed surface from occupancy, coloured from the cloud -> (low poly)
+          QEM weighted by shape importance
 
 Output, in outputs/<name>/:
   <name>_highres.ply / .glb            --mode highres
@@ -41,8 +41,10 @@ POSE_URL = ("https://storage.googleapis.com/mediapipe-models/pose_landmarker/pos
             "pose_landmarker_heavy.task")
 
 # defaults chosen on the test subject (docs/pipeline.md, "Defaults and where they came from")
-PERSON_MIX = (0.6, 0.4, 0.0)  # identity, bending, shape
-BOOST = 10.0
+# people: what the triangles go to -> (identity, joints, shape) weights and boost
+PERSON_FOCUS = {"joints": ((0.0, 1.0, 0.0), 20.0), "both": ((0.6, 0.4, 0.0), 10.0), "face": ((1.0, 0.0, 0.0), 10.0)}
+FOCUS = "joints"  # the project is about topology for animation; --focus both keeps the face too
+BOOST = 10.0  # objects
 
 
 class Stages:
@@ -185,13 +187,14 @@ def person(st: Stages, images: Path, n_images: int, gender: str, mode: str, face
 
     imp = w / "importance"
     imp.mkdir(exist_ok=True)
-    st.run("identity importance", "identity_importance.py", ["--mesh", w / "head.ply", "--fit", w / "head.json"] + common +
-           ["--smplx", smplx, "--flame-ids", flame_ids, "-o", imp / "identity"], [imp / "identity.npy"])
-    st.run("bending importance", "deformation_importance.py", ["--params", w / "body_params.json", "--smplx", smplx,
-                                                               "-o", imp / "bending.npy"], [imp / "bending.npy"])
-    bend = np.load(imp / "bending.npy")
+    st.run("joint importance", "deformation_importance.py", ["--params", w / "body_params.json", "--smplx", smplx,
+                                                             "-o", imp / "joints.npy"], [imp / "joints.npy"])
+    bend = np.load(imp / "joints.npy")
     ident = np.zeros(len(bend))
-    ident[np.load(flame_ids)] = np.load(imp / "identity.npy")
+    if tune or mix[0] > 0:  # the likeness test takes ~17 min, so it only runs when the face counts
+        st.run("identity importance", "identity_importance.py", ["--mesh", w / "head.ply", "--fit", w / "head.json"] + common +
+               ["--smplx", smplx, "--flame-ids", flame_ids, "-o", imp / "identity"], [imp / "identity.npy"])
+        ident[np.load(flame_ids)] = np.load(imp / "identity.npy")
     shape = None
     if tune or mix[2] > 0:
         st.run("shape importance", "importance_body.py", ["--mesh", w / "body.ply", "--images", images, "--cameras", cams,
@@ -200,7 +203,7 @@ def person(st: Stages, images: Path, n_images: int, gender: str, mode: str, face
     if tune:
         st.run("tune importance mix", "tune_importance.py", [
             "--body", w / "body.ply", "--params", w / "body_params.json", "--identity", imp / "identity.npy",
-            "--deform", imp / "bending.npy", "--shape", imp / "shape" / "guidance" / "vertex_importance.npy",
+            "--deform", imp / "joints.npy", "--shape", imp / "shape" / "guidance" / "vertex_importance.npy",
             "--head", w / "head.ply", "--fit", w / "head.json"] + common + [
             "--smplx", smplx, "--flame-ids", flame_ids, "--lowpoly", _exe(qem_exe), "-o", imp / "tune"], [imp / "tune.json"])
         best = json.loads((imp / "tune.json").read_text())["best"]
@@ -210,11 +213,12 @@ def person(st: Stages, images: Path, n_images: int, gender: str, mode: str, face
     I = mix[0] * ident + mix[1] * bend + (mix[2] * shape if shape is not None else 0)
     np.save(imp / "importance.npy", I)
     (st.report / "importance_mix.json").write_text(json.dumps(
-        {"identity": mix[0], "bending": mix[1], "shape": mix[2], "boost": boost}, indent=1))
-    heatmap(w / "body.ply", ident, cams, st.report / "importance_identity.png", "identity: ArcFace likeness drop", **head)
-    heatmap(w / "body.ply", bend, cams, st.report / "importance_bending.png", "bending over sampled poses", **head)
+        {"identity": mix[0], "joints": mix[1], "shape": mix[2], "boost": boost}, indent=1))
+    if mix[0] > 0:
+        heatmap(w / "body.ply", ident, cams, st.report / "importance_identity.png", "identity: ArcFace likeness drop", **head)
+    heatmap(w / "body.ply", bend, cams, st.report / "importance_joints.png", "joints: skinning blend zones", **head)
     heatmap(w / "body.ply", I, cams, st.report / "importance.png",
-            f"importance used: {mix[0]:g} identity + {mix[1]:g} bending + {mix[2]:g} shape", **head)
+            f"importance used: {mix[0]:g} identity + {mix[1]:g} joints + {mix[2]:g} shape, boost {boost:g}", **head)
 
     # decimate the fitted body, or its textured subdivision for budgets at or above the body's triangle count
     import open3d as o3d
@@ -240,34 +244,30 @@ def obj(st: Stages, images: Path, n_images: int, mode: str, faces: int, boost, q
                                        "--min-conf-thr", 3.0], [d / "dust3r_dense.ply", cams])
     st.run("clean cloud", "clean_dense_cloud.py", ["-i", d / "dust3r_dense.ply", "-o", w / "object_clean.ply", "--auto",
                                                    "--cameras", cams], [w / "object_clean.ply"])
-    st.run("Poisson mesh", "pointcloud_to_mesh.py", ["-i", w / "object_clean.ply", "-o", w / "object_mesh.ply",
-                                                     "--cameras", cams, "-d", 8], [w / "object_mesh.ply"])
-    import open3d as o3d
-    from make_lowpoly import make_lowpoly, vertex_colours_from
+    st.run("closed surface", "object_mesh.py", ["-i", w / "object_clean.ply", "-o", w / "object_mesh.ply"],
+           [w / "object_mesh.ply"])
+    from make_lowpoly import make_lowpoly
     from report_views import colour_views, heatmap
-    hr = w / "object_coloured.ply"
-    if st.fresh or not hr.exists():
-        m = vertex_colours_from(o3d.io.read_triangle_mesh(str(w / "object_mesh.ply")), w / "object_clean.ply")
-        o3d.io.write_triangle_mesh(str(hr), m)
+    hr = w / "object_mesh.ply"
     colour_views(hr, cams, st.report / "highres_views.png", "high res")
     if mode == "highres":
         return export_highres(hr, out / f"{name}_highres")
-    sh = w / "importance"
-    st.run("shape importance", "importance_body.py", ["--mesh", w / "object_mesh.ply", "--images", images, "--cameras", cams,
-                                                      "-o", sh], [sh / "guidance" / "vertex_importance.npy"])
-    I = np.load(sh / "guidance" / "vertex_importance.npy")
-    base = sh / "visualizations" / "guidance_colored_mesh.ply"  # the repaired mesh the importance values belong to
-    heatmap(base, I, cams, st.report / "importance.png", "importance (shape cues)")
-    paths = make_lowpoly(base, hr, out / f"{name}_lowpoly_{faces}", faces, I, boost, qem_exe, log=st.logs / "lowpoly_qem.log")
+    imp = w / "importance"
+    st.run("object importance", "object_importance.py", ["--mesh", hr, "--images", images, "--cameras", cams, "-o", imp],
+           [Path(str(imp) + ".npy")])
+    I = np.load(str(imp) + ".npy")  # one value per vertex of object_mesh.ply: shape, thin parts, tips and rims
+    heatmap(hr, I, cams, st.report / "importance.png", "importance (shape, thin parts, tips)")
+    paths = make_lowpoly(hr, hr, out / f"{name}_lowpoly_{faces}", faces, I, boost, qem_exe, log=st.logs / "lowpoly_qem.log")
     colour_views(paths[0], cams, st.report / f"lowpoly_{faces}_views.png", f"low poly, {faces} triangles")
     return paths
 
 
 # ------------------------------------------------------------------ entry points
 def run(images, name: str, mode: str = "lowpoly", faces: int = 2000, subject: str = "auto", gender: str = "neutral",
-        output_root=ROOT / "outputs", fresh: bool = False, tune: bool = False, mix=PERSON_MIX, boost: float = BOOST,
-        qem_exe=None, python: str = sys.executable) -> list:
-    """Reconstruct the photos in `images`; returns the final mesh files (.ply and .glb)."""
+        output_root=ROOT / "outputs", fresh: bool = False, tune: bool = False, focus: str = FOCUS, mix=None,
+        boost: float | None = None, qem_exe=None, python: str = sys.executable) -> list:
+    """Reconstruct the photos in `images`; returns the final mesh files (.ply and .glb).
+    People: focus 'joints', 'both' or 'face' picks the importance mix and boost (PERSON_FOCUS); mix/boost override it."""
     images = Path(images)
     ims = list_images(images)
     if mode not in ("lowpoly", "highres"):
@@ -281,9 +281,10 @@ def run(images, name: str, mode: str = "lowpoly", faces: int = 2000, subject: st
     kind = detect_subject(ims) if subject == "auto" else subject
     t0 = time.time()
     if kind == "person":
-        paths = person(st, images, len(ims), gender, mode, faces, mix, boost, tune, qem_exe, out, name)
+        fm, fb = PERSON_FOCUS[focus]
+        paths = person(st, images, len(ims), gender, mode, faces, mix or fm, boost or fb, tune, qem_exe, out, name)
     else:
-        paths = obj(st, images, len(ims), mode, faces, boost, qem_exe, out, name)
+        paths = obj(st, images, len(ims), mode, faces, boost or BOOST, qem_exe, out, name)
     print(f"done in {(time.time() - t0) / 60:.0f} min: " + ", ".join(str(p) for p in paths))
     return paths
 
@@ -296,6 +297,8 @@ def main() -> None:
     ap.add_argument("--faces", type=int, help="triangle budget for --mode lowpoly (asked for when left out)")
     ap.add_argument("--subject", choices=["auto", "person", "object"], default="auto")
     ap.add_argument("--gender", choices=["neutral", "male", "female"], default="neutral", help="SMPL-X body model (person)")
+    ap.add_argument("--focus", choices=list(PERSON_FOCUS), default=FOCUS,
+                    help="person, low poly: where the triangles go: joints (for animation), face, or both")
     ap.add_argument("--tune", action="store_true", help="person, low poly: search the importance mix (~15 min more)")
     ap.add_argument("--fresh", action="store_true", help="redo every stage instead of reusing work/")
     ap.add_argument("--qem-exe", type=Path, help="lowpoly executable (default: looked for in qem/build/)")
@@ -310,7 +313,7 @@ def main() -> None:
         ans = input("How many triangles? [2000] > ").strip()
         faces = int(ans) if ans else 2000
     run(a.images, a.name or a.images.resolve().name, mode, faces or 2000, a.subject, a.gender, a.output_root,
-        a.fresh, a.tune, qem_exe=a.qem_exe)
+        a.fresh, a.tune, a.focus, qem_exe=a.qem_exe)
 
 
 if __name__ == "__main__":

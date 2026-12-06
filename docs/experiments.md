@@ -100,3 +100,25 @@ Likeness check: ArcFace on renders posed into each photo (16 photos); scores in 
 ```
 MASt3R setup: `git clone --recursive https://github.com/naver/mast3r third_party\mast3r`; the checkpoint downloads on first use. On a 4 GB GPU 32 crops took ~30 min per run and used ~3.9 GB.
 
+
+## Objects: surface and low poly
+
+Tested on the white chair (`outputs\dust3r_chair\dust3r_chair_clean.ply`) and the CO3D chair (`data\images`).
+
+- **Poisson surface** (depth 8, density trimmed): legs boxed in, holes where the cloud was thin. QEM stopped at
+  4,700–12,000 triangles. Repairing it with pymeshfix gave a blob and still stopped at 4,714. Replaced by the
+  voxel surface in `object_mesh.py`, which is closed by construction.
+- **QEM stopping at ~750 triangles** on the voxel chair: 16,000 of the rejected collapses were for thin triangles,
+  7,700 for normal flips. Fixed with one relaxed pass when the queue runs dry (`qem/README.md`).
+- **Boost**: 4, 10, 30, 100 tried. 10–30 were best; 100 spends so much on the marked parts that the rest suffers.
+- **Edge-length term** in the QEM cost (`w × |uv|²`, so importance could also move triangles across flat parts):
+  no consistent gain at 300 or 1,000 triangles for plain or importance QEM; removed.
+- **Smoothing the surface more** before decimating (50, 150 Taubin passes): legs shrank and every score got worse.
+- **Spiky low poly** (the seat was bumpy from cloud noise, so QEM spent triangles on bumps): stronger cloud cleanup
+  (statistical and radius outliers, then 2 rounds of local plane projection, a simple MLS) thinned the legs until
+  they broke apart, so it is not used. Bilateral normal filtering of the surface (`object_mesh.py
+  --feature-smooth 10`) evened the seat, kept the legs, and moved the surface less than 0.01% of the diagonal
+  further from the cloud. With it the importance gain became consistent on both chairs (thin parts 10–26% better).
+- **Importance curve** I² instead of I: no better than a higher boost.
+- **"Cheaper unimportant areas"** is the same as a higher boost here: the order of collapses only depends on the
+  ratio between the most and least important multipliers.

@@ -1,0 +1,155 @@
+"""Clean a dense COLMAP point cloud in 3D without YOLO.
+
+Uses camera positions (when available) to establish the upward axis, fits the
+dominant horizontal floor plane via RANSAC on the lower portion of the scene,
+removes points on or below the floor, strips floating depth-estimation outliers,
+and isolates the largest connected object cluster via DBSCAN while preserving
+COLMAP normals and RGB colors.
+"""
+
+import argparse
+import sys
+from pathlib import Path
+from typing import Optional, Tuple
+
+import numpy as np
+import open3d as o3d
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from reconstruction.object_filter import read_sparse_binary
+
+
+def _estimate_up_axis(pts: np.ndarray, sparse_model_dir: Optional[Path]) -> Optional[np.ndarray]:
+    """Estimate scene up-axis pointing from object centroid toward camera centers."""
+    if sparse_model_dir is None or not sparse_model_dir.is_dir():
+        return None
+    if not (sparse_model_dir / "images.bin").is_file():
+        return None
+    _, images, _ = read_sparse_binary(sparse_model_dir)
+    if not images:
+        return None
+    centers = np.asarray([-img.rotation.T @ img.translation for img in images.values()], dtype=np.float64)
+    obj_center = np.median(pts, axis=0)
+    up = centers.mean(axis=0) - obj_center
+    norm = float(np.linalg.norm(up))
+    return up / norm if norm > 0 else None
+
+
+def clean_dense_point_cloud(
+    input_ply: Path,
+    output_ply: Path,
+    sparse_model_dir: Optional[Path] = None,
+    voxel_size: float = 0.0,
+    plane_threshold: float = 0.08,
+    floor_clearance: float = 0.15,
+    outlier_neighbors: int = 20,
+    outlier_std_ratio: float = 1.5,
+    cluster_eps: float = 0.15,
+    cluster_min_points: int = 30,
+    seed: int = 42,
+) -> Tuple[int, int]:
+    """Remove floor plane, outliers, and detached background clusters."""
+    o3d.utility.random.seed(seed)
+    pcd = o3d.io.read_point_cloud(str(input_ply))
+    raw_count = len(pcd.points)
+    if raw_count == 0:
+        raise ValueError(f"Point cloud is empty: {input_ply}")
+    if voxel_size > 0:
+        pcd = pcd.voxel_down_sample(voxel_size=voxel_size)
+
+    pts = np.asarray(pcd.points)
+    if sparse_model_dir is None:
+        candidate = input_ply.parent / "dense" / "sparse"
+        if candidate.is_dir():
+            sparse_model_dir = candidate
+
+    up = _estimate_up_axis(pts, sparse_model_dir)
+
+    # 1. Fit floor plane (restricted to the lower 45% along `up` when cameras are known).
+    if up is not None:
+        obj_center = np.median(pts, axis=0)
+        heights = (pts - obj_center) @ up
+        low_idx = np.where(heights < np.percentile(heights, 45.0))[0]
+        fit_pcd = pcd.select_by_index(low_idx)
+    else:
+        fit_pcd = pcd
+
+    plane_model, _ = fit_pcd.segment_plane(
+        distance_threshold=plane_threshold,
+        ransac_n=3,
+        num_iterations=3000,
+    )
+    normal = np.asarray(plane_model[:3], dtype=np.float64)
+    d = float(plane_model[3])
+
+    if up is not None:
+        if float(np.dot(normal, up)) < 0:
+            normal, d = -normal, -d
+        signed_dist = pts @ normal + d
+        # Keep strictly above the floor plane.
+        keep_idx = np.where(signed_dist > floor_clearance)[0]
+    else:
+        signed_dist = pts @ normal + d
+        keep_idx = np.where(np.abs(signed_dist) > floor_clearance)[0]
+
+    rest = pcd.select_by_index(keep_idx)
+
+    # 2. Remove floating PatchMatch depth spikes.
+    filtered, _ = rest.remove_statistical_outlier(
+        nb_neighbors=outlier_neighbors,
+        std_ratio=outlier_std_ratio,
+    )
+
+    # 3. Isolate the largest connected cluster (the foreground object).
+    labels = np.asarray(
+        filtered.cluster_dbscan(eps=cluster_eps, min_points=cluster_min_points)
+    )
+    valid_mask = labels >= 0
+    if not np.any(valid_mask):
+        raise RuntimeError(
+            "DBSCAN found no clusters; try increasing --cluster-eps or lowering --cluster-min-points."
+        )
+    unique_labels, counts = np.unique(labels[valid_mask], return_counts=True)
+    largest_label = int(unique_labels[np.argmax(counts)])
+    object_idx = np.where(labels == largest_label)[0]
+    cleaned = filtered.select_by_index(object_idx)
+
+    output_ply.parent.mkdir(parents=True, exist_ok=True)
+    o3d.io.write_point_cloud(str(output_ply), cleaned)
+    return raw_count, len(cleaned.points)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Remove floor plane and background clutter from a dense point cloud in 3D."
+    )
+    parser.add_argument("--input", "-i", type=Path, required=True, help="Input dense PLY")
+    parser.add_argument("--output", "-o", type=Path, required=True, help="Output cleaned PLY")
+    parser.add_argument("--sparse-model", type=Path, default=None, help="Optional COLMAP sparse dir (auto-detects dense/sparse)")
+    parser.add_argument("--voxel-size", type=float, default=0.0, help="Optional voxel downsample size before cleaning")
+    parser.add_argument("--plane-threshold", type=float, default=0.08, help="RANSAC plane inlier threshold")
+    parser.add_argument("--floor-clearance", type=float, default=0.15, help="Height above floor plane to keep")
+    parser.add_argument("--outlier-neighbors", type=int, default=20, help="Statistical outlier k-neighbors")
+    parser.add_argument("--outlier-std-ratio", type=float, default=1.5, help="Statistical outlier std ratio")
+    parser.add_argument("--cluster-eps", type=float, default=0.15, help="DBSCAN neighborhood radius")
+    parser.add_argument("--cluster-min-points", type=int, default=30, help="DBSCAN minimum cluster size")
+    args = parser.parse_args()
+
+    raw_count, clean_count = clean_dense_point_cloud(
+        input_ply=args.input,
+        output_ply=args.output,
+        sparse_model_dir=args.sparse_model,
+        voxel_size=args.voxel_size,
+        plane_threshold=args.plane_threshold,
+        floor_clearance=args.floor_clearance,
+        outlier_neighbors=args.outlier_neighbors,
+        outlier_std_ratio=args.outlier_std_ratio,
+        cluster_eps=args.cluster_eps,
+        cluster_min_points=args.cluster_min_points,
+    )
+    pct = 100.0 * clean_count / raw_count if raw_count else 0.0
+    print(f"Cleaned cloud: {args.output} ({clean_count}/{raw_count} points retained, {pct:.1f}%)")
+
+
+if __name__ == "__main__":
+    main()
