@@ -1,1 +1,0 @@
-/usr/bin/c++ -Wl,--dependency-file=CMakeFiles/myproj.dir/link.d CMakeFiles/myproj.dir/main.cpp.o -o myproj  /usr/lib/libgmpxx.so /lib/libmpfr.so /lib/libgmp.so

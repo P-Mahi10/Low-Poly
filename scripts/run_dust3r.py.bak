@@ -1,0 +1,96 @@
+"""Run DUSt3R multi-view dense reconstruction on a directory of images.
+
+Designed to fit within 4 GB VRAM (e.g. GTX 1650 Ti) by sampling keyframes,
+using fp16 autocast with batch_size=1, and a sliding-window pair graph.
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
+import numpy as np
+import open3d as o3d
+import torch
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "third_party" / "dust3r"))
+
+from dust3r.cloud_opt import GlobalAlignerMode, global_aligner  # noqa: E402
+from dust3r.image_pairs import make_pairs  # noqa: E402
+from dust3r.inference import inference  # noqa: E402
+from dust3r.model import AsymmetricCroCo3DStereo  # noqa: E402
+from dust3r.utils.device import to_numpy  # noqa: E402
+from dust3r.utils.image import load_images  # noqa: E402
+
+
+def sample_image_paths(input_dir: Path, max_views: int) -> list[str]:
+    exts = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
+    files = sorted(p for p in input_dir.iterdir() if p.is_file() and p.suffix.lower() in exts)
+    if not files:
+        raise FileNotFoundError(f"No images found in {input_dir}")
+    if len(files) > max_views:
+        idx = np.linspace(0, len(files) - 1, max_views, dtype=int)
+        files = [files[i] for i in idx]
+    return [str(p) for p in files]
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run DUSt3R dense reconstruction.")
+    parser.add_argument("--input", "-i", type=Path, default=ROOT / "data" / "input_images")
+    parser.add_argument("--output", "-o", type=Path, default=ROOT / "outputs" / "dust3r_chair")
+    parser.add_argument("--max-views", type=int, default=16, help="Number of evenly sampled keyframes")
+    parser.add_argument("--image-size", type=int, default=512, choices=[224, 512])
+    parser.add_argument("--niter", type=int, default=200, help="Global alignment iterations")
+    parser.add_argument("--min-conf-thr", type=float, default=2.5, help="Confidence threshold")
+    parser.add_argument("--model-name", type=str, default="naver/DUSt3R_ViTLarge_BaseDecoder_512_dpt")
+    args = parser.parse_args()
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"Using device: {device}")
+
+    filelist = sample_image_paths(args.input, args.max_views)
+    print(f"Sampled {len(filelist)} views from {args.input}")
+
+    model = AsymmetricCroCo3DStereo.from_pretrained(args.model_name).to(device)
+    model.eval()
+
+    images = load_images(filelist, size=args.image_size)
+    # swin-4 connects each view to +/-4 neighbors (plus wrap-around), keeping memory low
+    pairs = make_pairs(images, scene_graph="swin-4", prefilter=None, symmetrize=True)
+    print(f"Running inference on {len(pairs)} pairs...")
+
+    with torch.amp.autocast("cuda", dtype=torch.float16, enabled=(device == "cuda")):
+        output = inference(pairs, model, device, batch_size=1, verbose=True)
+
+    # Free model weights before global alignment to save VRAM on 4 GB GPUs
+    del model
+    if device == "cuda":
+        torch.cuda.empty_cache()
+
+    print("Running global alignment...")
+    scene = global_aligner(output, device=device, mode=GlobalAlignerMode.PointCloudOptimizer)
+    loss = scene.compute_global_alignment(init="mst", niter=args.niter, schedule="cosine", lr=0.01)
+    print(f"Final alignment loss: {float(loss):.6f}")
+
+    scene = scene.clean_pointcloud()
+    imgs = to_numpy(scene.imgs)
+    pts3d = to_numpy(scene.get_pts3d())
+    scene.min_conf_thr = float(scene.conf_trf(torch.tensor(args.min_conf_thr)))
+    masks = to_numpy(scene.get_masks())
+
+    pts = np.concatenate([p[m] for p, m in zip(pts3d, masks)], axis=0).reshape(-1, 3)
+    cols = np.concatenate([im[m] for im, m in zip(imgs, masks)], axis=0).reshape(-1, 3)
+    cols = np.clip(cols, 0.0, 1.0)
+
+    args.output.mkdir(parents=True, exist_ok=True)
+    out_ply = args.output / "dust3r_dense.ply"
+
+    pcd = o3d.geometry.PointCloud()
+    pcd.points = o3d.utility.Vector3dVector(pts.astype(np.float64))
+    pcd.colors = o3d.utility.Vector3dVector(cols.astype(np.float64))
+    o3d.io.write_point_cloud(str(out_ply), pcd)
+    print(f"Saved DUSt3R point cloud: {out_ply} ({len(pts)} points)")
+
+
+if __name__ == "__main__":
+    main()

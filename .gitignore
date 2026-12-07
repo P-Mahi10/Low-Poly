@@ -4,3 +4,9 @@ __pycache__/
 .pytest_cache/
 /outputs
 /scripts
+/data/input_images/*
+!/data/input_images/.gitkeep
+/third_party/
+
+# downloaded and licensed model files (FLAME, MICA, SMPL-X, MediaPipe, ArcFace): never commit
+/models/

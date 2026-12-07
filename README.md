@@ -1,51 +1,39 @@
-# Low-Poly Image Reconstruction
+# Low Poly: photos to a coloured 3D mesh
 
-Run the entire pipeline with one command:
+Give it a folder of photos taken all round a person or an object; it writes a finished, coloured mesh, either
+high res or low poly with the number of triangles you choose.
 
 ```powershell
-.\.venv\Scripts\python.exe run_pipeline.py
+.\.venv\Scripts\python.exe run_pipeline.py --images data\input_images --name me
 ```
+It asks for low poly or high res and, for low poly, how many triangles, then writes
+`outputs\me\me_lowpoly_<triangles>.ply` (and `.glb`). Pictures, scores and logs for write-ups go to
+`outputs\me\report\`; intermediate files to `outputs\me\work\`, so a second run with another triangle count takes
+seconds.
 
-`run_pipeline.py` is the single entry point. It chooses the best available
-reconstruction path automatically.
+- **People:** the face comes from a face model (FLAME) shaped by a face recogniser (MICA) and refined until renders
+  of it are recognised as the person in the photos; the body is SMPL-X fitted to the person's joints and outline in
+  every photo; colours come from the photos. Low poly keeps detail where the person is recognised (face) and where a
+  character bends (shoulders, elbows, knees), both measured on the subject.
+- **Objects:** DUSt3R point cloud, cleaned, meshed and coloured; low poly keeps detail where the shape has it.
 
-## Project structure
+**Start here: [docs/pipeline.md](docs/pipeline.md)** (how to take the photos, setup and model downloads, options,
+outputs, what every stage does, defaults and scores).
 
-- `run_pipeline.py` runs the complete workflow.
-- `subject_detection.py` finds the subject automatically and saves masks for
-  ordinary photo folders.
-- `stage2.py` performs feature extraction, feature matching, camera-pose
-  estimation, pair refinement, and sparse reconstruction.
-- `stage3.py` decodes depth maps, exports per-image clouds, checks agreement
-  between views, fuses the depth maps, and writes the cleaned dense cloud.
-- `photogrammetry.py` and `point_cloud.py` preserve the original public entry
-  points for other project files.
-- `config.py` contains shared folders and adjustable settings.
+## Layout
 
-## Current CO3D data
+| | |
+| --- | --- |
+| `run_pipeline.py` | the single entry point (also callable as `run_pipeline.run(...)`) |
+| `scripts/` | one script per stage, each runnable on its own (`--help`) |
+| `importance/` | shape-cue importance package ([docs/guidance-pipeline.md](docs/guidance-pipeline.md)) |
+| `qem/` | the C++ QEM decimation tool ([qem/README.md](qem/README.md)); build it for low poly |
+| `reconstruction/` | the older COLMAP route ([docs/colmap-reconstruction.md](docs/colmap-reconstruction.md)) and a C++ Poisson tool, not used by `run_pipeline.py` |
+| `models/`, `third_party/` | downloaded models and code, not tracked (see docs/pipeline.md, Setup) |
+| `docs/` | pipeline guide, cloud stage options, experiments with scores |
 
-The files in `data/images/` contain a complete CO3D sequence. The runner
-detects it from `frame_annotations.jgz` and uses `images/`, `masks/`,
-`depths/`, and `depth_masks/`. This path does not use YOLO or estimated camera
-poses. It back-projects valid foreground depth pixels with the supplied camera
-geometry and produces a dense PLY point cloud.
-
-CO3D mode writes one point cloud per image in `outputs/per_image/` and fuses
-the geometrically consistent foreground points into one cleaned dense cloud.
-
-The result is written to `outputs/subject_point_cloud.ply` and can be opened in
-Blender, MeshLab, or CloudCompare.
-
-## Ordinary photo folders
-
-If the CO3D metadata folders are absent, place at least two overlapping photos
-in `data/images/`. The runner then performs automatic instance segmentation,
-classical feature matching, relative-pose estimation, and sparse triangulation.
-This fallback needs a recognisable, textured, stationary subject and benefits
-from camera calibration in `data/camera_matrix.npy`.
-
-Install dependencies when setting up a new environment:
+## Development
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pytest -q
 ```
